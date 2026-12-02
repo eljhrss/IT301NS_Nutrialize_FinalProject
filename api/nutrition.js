@@ -1,11 +1,34 @@
-module.exports = async function handler(req, res) {
-  try {
-    const params = new URLSearchParams(req.query);
-    params.set('json', '1');
+// Vercel serverless function: GET /api/nutrition?search_terms=chicken&...
+// Proxies Open Food Facts so that the app can send the required custom User-Agent.
+const ALLOWED_PARAMS = ['search_terms', 'search_simple', 'action', 'json', 'sort_by', 'page_size', 'page', 'fields'];
+const USER_AGENT = 'Nutrialize/1.0 (https://github.com/eljhrss/IT301NS_Nutrialize_FinalProject)';
 
-    const url = `https://world.openfoodfacts.org/cgi/search.pl?${params.toString()}`;
-    const response = await fetch(url, {
-      headers: { 'User-Agent': 'Nutrialize/1.0 (your-real-email@gmail.com)' }
+module.exports = async function handler(req, res) {
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const term = String(req.query.search_terms || '').trim();
+  if (term.length < 2 || term.length > 50) {
+    return res.status(400).json({ error: 'Invalid search term' });
+  }
+
+  // Only forward known parameters
+  const params = new URLSearchParams();
+  ALLOWED_PARAMS.forEach(key => {
+    if (req.query[key] !== undefined) params.set(key, String(req.query[key]).slice(0, 300));
+  });
+  params.set('json', '1');
+  params.set('page_size', String(Math.min(Number(params.get('page_size')) || 10, 20)));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const response = await fetch(`https://world.openfoodfacts.org/cgi/search.pl?${params.toString()}`, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: controller.signal
     });
 
     if (!response.ok) {
@@ -13,9 +36,14 @@ module.exports = async function handler(req, res) {
     }
 
     const data = await response.json();
-    res.setHeader('Cache-Control', 's-maxage=600, stale-while-revalidate');
+    res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=300');
     return res.status(200).json(data);
   } catch (err) {
-    return res.status(502).json({ error: 'Could not reach Open Food Facts' });
+    const timedOut = err && err.name === 'AbortError';
+    return res.status(timedOut ? 504 : 502).json({
+      error: timedOut ? 'Open Food Facts timed out' : 'Could not reach Open Food Facts'
+    });
+  } finally {
+    clearTimeout(timer);
   }
 };
