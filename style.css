@@ -48,6 +48,35 @@ a {
 }
 
 /* ============================================
+   ONLINE / OFFLINE STATUS BANNER
+   ============================================ */
+
+.status-banner {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  padding: 8px 16px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  border-bottom: 1px solid transparent;
+}
+
+.status-banner.offline,
+.status-banner.stale {
+  background: var(--warning-bg);
+  border-bottom-color: var(--warning-border);
+  color: var(--warning-text);
+}
+
+.status-banner.online {
+  background: var(--success-bg);
+  border-bottom-color: var(--success-border);
+  color: var(--success-text);
+}
+
+/* ============================================
    NAVBAR STYLES
    ============================================ */
 
@@ -207,6 +236,80 @@ a {
   opacity: 0.6;
   cursor: not-allowed;
   transform: none;
+}
+
+/* ============================================
+   VOICE INPUT (mic button inside the search box)
+   ============================================ */
+
+.input-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 520px;
+  min-width: 0;
+  width: 100%;
+  max-width: 520px;
+}
+
+.input-wrap input {
+  width: 100%;
+  padding-right: 60px;
+}
+
+.search-form button.mic-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--green);
+  font-size: 20px;
+  line-height: 1;
+  opacity: 1;
+}
+
+.search-form button.mic-btn:hover {
+  background: var(--success-bg);
+  opacity: 1;
+  transform: translateY(-50%);
+}
+
+.search-form button.mic-btn:active {
+  transform: translateY(-50%);
+}
+
+.search-form button.mic-btn:disabled {
+  opacity: 0.5;
+  transform: translateY(-50%);
+}
+
+.search-form button.mic-btn.listening {
+  background: var(--red);
+  color: #fff;
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes mic-pulse {
+  0%   { box-shadow: 0 0 0 0 rgba(229, 72, 63, 0.5); }
+  70%  { box-shadow: 0 0 0 12px rgba(229, 72, 63, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(229, 72, 63, 0); }
+}
+
+.voice-status {
+  max-width: 520px;
+  margin: 8px auto 0;
+  text-align: center;
+  font-size: 14px;
+  color: var(--gray-medium);
+}
+
+.voice-status.error {
+  color: var(--error-text);
 }
 
 /* ============================================
@@ -600,6 +703,12 @@ a {
   margin-top: 12px;
   text-align: center;
   font-style: italic;
+}
+
+.nutrition-source a,
+.recipes-source a {
+  color: var(--green);
+  text-decoration: underline;
 }
 
 /* Diet match badges */
@@ -1178,6 +1287,16 @@ a {
     width: 100%;
   }
 
+  /* keep the mic button small even though other form buttons are full width */
+  .search-form button.mic-btn {
+    width: 40px;
+  }
+
+  .input-wrap {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+
   .validation-error {
     max-width: 100%;
   }
@@ -1249,16 +1368,14 @@ a {
     animation-duration: 2s;
   }
 
+  .search-form button.mic-btn.listening {
+    animation: none;
+  }
+
   .recipe-card,
   .api-card,
   .search-form button,
   .fav-btn {
     transition: none;
   }
-
-  .nutrition-source a,
-  .recipes-source a {
-  color: var(--green);
-  text-decoration: underline;
-}
 }
