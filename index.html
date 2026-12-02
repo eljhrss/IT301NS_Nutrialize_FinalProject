@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Nutrialize</title>
 
+  <!-- PWA -->
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#2d5a27">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+
   <!-- Inter font -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -12,6 +17,9 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
+  <!-- Online / offline status banner -->
+  <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
 
   <!-- Navbar -->
   <header class="navbar">
@@ -21,6 +29,7 @@
       <a href="#" id="favorites-link">Favorites</a>
       <a href="#" id="planner-link">Meal plan</a>
       <span class="nav-user" id="nav-user" hidden></span>
+      <button type="button" id="install-btn" class="nav-btn" hidden>Install app</button>
       <button type="button" id="auth-btn" class="nav-btn">Log in</button>
     </nav>
   </header>
@@ -32,17 +41,21 @@
       <p class="hero-subtitle">Search one ingredient or a dish. See its nutrition and ready-to-cook recipes side by side.</p>
 
       <form class="search-form" id="hero-search-form" novalidate>
-        <input
-          type="text"
-          id="hero-search-input"
-          class="search-input"
-          placeholder="e.g. chicken"
-          aria-label="Ingredient or dish"
-          autocomplete="off"
-          maxlength="50"
-        >
+        <div class="input-wrap">
+          <input
+            type="text"
+            id="hero-search-input"
+            class="search-input"
+            placeholder="e.g. chicken"
+            aria-label="Ingredient or dish"
+            autocomplete="off"
+            maxlength="50"
+          >
+          <button type="button" class="mic-btn" aria-label="Search by voice" aria-pressed="false">🎤</button>
+        </div>
         <button type="submit">Search</button>
       </form>
+      <p class="voice-status" role="status" aria-live="polite" hidden></p>
       <p class="validation-error" id="hero-validation-error" role="alert"></p>
       <div class="search-options" data-options></div>
     </div>
@@ -68,17 +81,21 @@
     <p class="results-subtitle">Search one ingredient or a dish. See its nutrition and ready-to-cook recipes side by side.</p>
 
     <form class="search-form" id="results-search-form" novalidate>
-      <input
-        type="text"
-        id="results-search-input"
-        class="search-input"
-        placeholder="e.g. chicken"
-        aria-label="Ingredient or dish"
-        autocomplete="off"
-        maxlength="50"
-      >
+      <div class="input-wrap">
+        <input
+          type="text"
+          id="results-search-input"
+          class="search-input"
+          placeholder="e.g. chicken"
+          aria-label="Ingredient or dish"
+          autocomplete="off"
+          maxlength="50"
+        >
+        <button type="button" class="mic-btn" aria-label="Search by voice" aria-pressed="false">🎤</button>
+      </div>
       <button type="submit">Search</button>
     </form>
+    <p class="voice-status" role="status" aria-live="polite" hidden></p>
     <p class="validation-error" id="results-validation-error" role="alert"></p>
     <div class="search-options" data-options></div>
 
@@ -393,11 +410,16 @@
     const authBtn = $('auth-btn');
     const navUser = $('nav-user');
 
+    const statusBanner = $('status-banner');
+    const installBtn = $('install-btn');
+
     let currentSearchId = 0;
     let recToken = 0;
     let lastSearch = null;       // { query, mode }
     let authMode = 'signup';     // 'signup' | 'login'
     let afterAuth = null;        // callback to run after a successful login
+    let bannerTimer = null;
+    let deferredInstallPrompt = null;
 
     // ============================================
     // SMALL HELPERS
@@ -439,6 +461,241 @@
 
     function titleCase(text) {
       return text.replace(/\b\p{L}/gu, c => c.toUpperCase());
+    }
+
+    // ============================================
+    // PWA SUPPORT: status banner, offline data, install
+    // ============================================
+
+    // --- Online / offline banner ---
+    function showBanner(text, kind, autoHideMs) {
+      clearTimeout(bannerTimer);
+      statusBanner.textContent = text;
+      statusBanner.className = `status-banner ${kind}`;
+      statusBanner.hidden = false;
+      if (autoHideMs) bannerTimer = setTimeout(syncBanner, autoHideMs);
+    }
+
+    function syncBanner() {
+      if (!navigator.onLine) {
+        showBanner('You are offline. Showing saved data where available.', 'offline');
+      } else {
+        statusBanner.hidden = true;
+      }
+    }
+
+    function formatSavedDate(time) {
+      try {
+        return new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      } catch (e) {
+        return new Date(time).toLocaleString();
+      }
+    }
+
+    function notifySavedData(time) {
+      const when = formatSavedDate(time);
+      if (!navigator.onLine) {
+        showBanner(`You are offline. Showing results saved on ${when}.`, 'offline');
+      } else {
+        showBanner(`The service could not be reached. Showing results saved on ${when}.`, 'stale', 8000);
+      }
+    }
+
+    // --- Persistent API cache (localStorage) ---
+    const HTTP_PREFIX = 'nutrialize:http:';
+    const MEALS_KEY = 'nutrialize:meals';
+    const MAX_ENTRIES = 40;
+    const MAX_ENTRY_CHARS = 250000;
+
+    function httpKeys() {
+      const keys = [];
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith(HTTP_PREFIX)) keys.push(key);
+        }
+      } catch (e) { /* storage unavailable */ }
+      return keys;
+    }
+
+    /** Removes the oldest saved responses so we stay under the browser storage quota */
+    function evictOldest(count) {
+      const entries = httpKeys().map(key => {
+        let t = 0;
+        try { t = JSON.parse(localStorage.getItem(key)).t || 0; } catch (e) { /* corrupt entry */ }
+        return { key, t };
+      }).sort((a, b) => a.t - b.t);
+      entries.slice(0, count).forEach(e => {
+        try { localStorage.removeItem(e.key); } catch (err) { /* ignore */ }
+      });
+    }
+
+    function httpSave(url, data) {
+      try {
+        const payload = JSON.stringify({ t: Date.now(), d: data });
+        if (payload.length > MAX_ENTRY_CHARS) return;
+        try {
+          localStorage.setItem(HTTP_PREFIX + url, payload);
+        } catch (quotaError) {
+          evictOldest(10);
+          localStorage.setItem(HTTP_PREFIX + url, payload);
+        }
+        const extra = httpKeys().length - MAX_ENTRIES;
+        if (extra > 0) evictOldest(extra);
+      } catch (e) { /* storage full or unavailable: skip silently */ }
+    }
+
+    function httpLoad(url) {
+      try {
+        const raw = localStorage.getItem(HTTP_PREFIX + url);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && 't' in parsed ? parsed : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // --- Offline-ready favorites: store full recipe details when a recipe is favorited ---
+    async function saveMealOffline(id) {
+      try {
+        const meal = mealDetailsCache.get(id) || await fetchMealDetailsOnline(id);
+        if (!meal) return;
+        const meals = store.get(MEALS_KEY, {});
+        meals[id] = meal;
+        store.set(MEALS_KEY, meals);
+      } catch (e) {
+        console.warn('Could not save recipe details for offline use:', e.message);
+      }
+    }
+
+    /** Saves details for favorites created earlier (max 10 per run) */
+    async function backfillFavorites() {
+      if (!navigator.onLine || !state.user) return;
+      const meals = store.get(MEALS_KEY, {});
+      const missing = getData().favorites.filter(f => !meals[f.id]).slice(0, 10);
+      for (const fav of missing) await saveMealOffline(fav.id);
+    }
+
+    // --- Voice input (Web Speech API) ---
+    const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const VOICE_ERRORS = {
+      'not-allowed': 'Microphone access was blocked. Allow it in your browser settings, or type instead.',
+      'service-not-allowed': 'Microphone access was blocked. Allow it in your browser settings, or type instead.',
+      'no-speech': "I didn't hear anything. Tap the microphone and try again.",
+      'network': 'Voice recognition needs an internet connection.',
+      'audio-capture': 'No microphone was found on this device.',
+      'language-not-supported': 'This language is not supported for voice input.'
+    };
+
+    function setupVoice(form) {
+      const input = form.querySelector('input');
+      const btn = form.querySelector('.mic-btn');
+      const status = form.nextElementSibling;
+      if (!input || !btn || !status) return;
+      const errorId = form.id === 'hero-search-form' ? 'hero-validation-error' : 'results-validation-error';
+
+      btn.title = SpeechRecognitionCtor ? 'Search by voice' : 'Voice input is not supported in this browser';
+
+      function say(message, isError) {
+        status.textContent = message || '';
+        status.classList.toggle('error', !!isError);
+        status.hidden = !message;
+      }
+
+      let recognition = null;
+
+      btn.addEventListener('click', () => {
+        if (recognition) { recognition.stop(); return; }
+
+        if (!SpeechRecognitionCtor) {
+          say("Voice input isn't supported in this browser. Please type instead (Chrome and Edge support it).", true);
+          return;
+        }
+        if (!navigator.onLine) {
+          say('Voice input needs an internet connection. Please type instead.', true);
+          return;
+        }
+
+        // Created only on tap, so the microphone permission prompt appears on a user action
+        recognition = new SpeechRecognitionCtor();
+        recognition.lang = 'en-US';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        let finished = false;
+
+        recognition.onstart = () => {
+          btn.classList.add('listening');
+          btn.setAttribute('aria-pressed', 'true');
+          say('Listening... say an ingredient or a dish.', false);
+        };
+
+        recognition.onresult = event => {
+          finished = true;
+          const transcript = (event.results[0][0].transcript || '').trim();
+          input.value = transcript;
+          say(`Heard: "${transcript}"`, false);
+          performSearch(transcript, errorId); // same validation as typed input
+        };
+
+        recognition.onerror = event => {
+          finished = true;
+          if (event.error === 'aborted') { say('', false); return; }
+          say(VOICE_ERRORS[event.error] || 'Voice input failed. Please try again or type instead.', true);
+        };
+
+        recognition.onend = () => {
+          btn.classList.remove('listening');
+          btn.setAttribute('aria-pressed', 'false');
+          recognition = null;
+          if (!finished) say('', false);
+        };
+
+        try {
+          recognition.start();
+        } catch (e) {
+          recognition = null;
+          say('Could not start voice input. Please try again.', true);
+        }
+      });
+    }
+
+    // --- Service worker + install button + connectivity events ---
+    function initPwa() {
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js').catch(err => console.error('Service worker registration failed:', err));
+        });
+      }
+
+      window.addEventListener('beforeinstallprompt', event => {
+        event.preventDefault();
+        deferredInstallPrompt = event;
+        installBtn.hidden = false;
+      });
+
+      installBtn.addEventListener('click', async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        try { await deferredInstallPrompt.userChoice; } catch (e) { /* ignore */ }
+        deferredInstallPrompt = null;
+        installBtn.hidden = true;
+      });
+
+      window.addEventListener('appinstalled', () => {
+        deferredInstallPrompt = null;
+        installBtn.hidden = true;
+      });
+
+      window.addEventListener('offline', syncBanner);
+      window.addEventListener('online', () => {
+        showBanner('Back online.', 'online', 3000);
+        backfillFavorites();
+      });
+
+      syncBanner();
+      setTimeout(backfillFavorites, 2000);
     }
 
     // ============================================
@@ -488,6 +745,9 @@
     // ============================================
 
     function checkOpenFoodFactsRateLimit() {
+      // Offline searches never reach the server, so they must not use up the budget
+      if (!navigator.onLine) return { allowed: true, waitSeconds: 0 };
+
       const { searchLimit, resetTime } = RATE_LIMIT_CONFIG.openFoodFacts;
       const now = Date.now();
 
@@ -506,7 +766,8 @@
     // API FETCH FUNCTIONS
     // ============================================
 
-    async function fetchJSON(url, options = {}) {
+    /** Raw network request with status-code handling */
+    async function networkFetchJSON(url, options = {}) {
       let response;
       try {
         response = await fetch(url, options);
@@ -531,6 +792,28 @@
         return JSON.parse(text);
       } catch (parseError) {
         throw new Error('Received an invalid response from the server.');
+      }
+    }
+
+    /**
+     * Every API call goes through here. Successful responses are saved to localStorage;
+     * if the network or service fails, the last saved copy is used instead (offline mode).
+     */
+    async function fetchJSON(url, options = {}) {
+      try {
+        const data = await networkFetchJSON(url, options);
+        if (data !== null && data !== undefined) httpSave(url, data);
+        return data;
+      } catch (error) {
+        const saved = httpLoad(url);
+        if (saved) {
+          notifySavedData(saved.t);
+          return saved.d;
+        }
+        if (!navigator.onLine) {
+          throw new Error("You're offline and this hasn't been searched before.");
+        }
+        throw error;
       }
     }
 
@@ -579,13 +862,24 @@
     }
 
     /** TheMealDB: full details for one meal. GET /lookup.php?i=52940 */
-    async function fetchMealDetails(mealId) {
+    async function fetchMealDetailsOnline(mealId) {
       const { baseURL, endpoints } = API_CONFIG.themealdb;
       const url = `${baseURL}${endpoints.lookupById}?i=${encodeURIComponent(mealId)}`;
 
       const data = await fetchJSON(url);
       if (!data || !Array.isArray(data.meals) || !data.meals.length) return null;
       return data.meals[0];
+    }
+
+    /** Recipe details with an offline fallback to the copy saved when the recipe was favorited */
+    async function fetchMealDetails(mealId) {
+      try {
+        return await fetchMealDetailsOnline(mealId);
+      } catch (error) {
+        const saved = store.get(MEALS_KEY, {})[mealId];
+        if (saved) return saved;
+        throw error;
+      }
     }
 
     /** Open Food Facts: free-text product search, returns the best product or null */
@@ -921,6 +1215,7 @@
       loadPrefs();
       syncControls();
       updateNav();
+      backfillFavorites();
       const callback = afterAuth;
       afterAuth = null;
       if (callback) callback(); else refreshCurrentView();
@@ -988,6 +1283,8 @@
       saveData(d);
       refreshFavButtons();
       if (favoritesSection.style.display !== 'none') renderFavorites();
+      // Newly saved: also store the full recipe so it opens offline
+      if (index < 0) saveMealOffline(recipe.id);
     }
 
     function renderFavorites() {
@@ -1676,6 +1973,8 @@
     loadPrefs();
     syncControls();
     updateNav();
+    document.querySelectorAll('.search-form').forEach(setupVoice);
+    initPwa();
     showView('home');
     renderHome();
   </script>
