@@ -245,9 +245,10 @@
       openFoodFacts: {
         baseURL: 'https://world.openfoodfacts.org',
         searchPath: '/cgi/search.pl',
+        proxyPath: '/api/nutrition',
         fields: 'code,product_name,product_name_en,image_url,nutriments,allergens_tags,ingredients_text,ingredients_text_en',
         pageSize: 10,
-        userAgent: 'Nutrialize/1.0 (your-email@example.com)',
+        userAgent: 'Nutrialize/1.0 (https://github.com/eljhrss/IT301NS_Nutrialize_FinalProject)',
         sendUserAgent: false
       }
     };
@@ -882,7 +883,7 @@
       }
     }
 
-    /** Open Food Facts: free-text product search, returns the best product or null */
+    /** Open Food Facts via our /api/nutrition proxy (falls back to a direct call if the proxy is unavailable) */
     async function fetchNutritionFromOpenFoodFacts(query) {
       const rate = checkOpenFoodFactsRateLimit();
       if (!rate.allowed) {
@@ -891,8 +892,8 @@
         );
       }
 
-      const { baseURL, searchPath, fields, pageSize, userAgent, sendUserAgent } = API_CONFIG.openFoodFacts;
-      const params = new URLSearchParams({
+      const { baseURL, searchPath, proxyPath, fields, pageSize } = API_CONFIG.openFoodFacts;
+      const queryString = new URLSearchParams({
         search_terms: query.trim().toLowerCase(),
         search_simple: '1',
         action: 'process',
@@ -900,12 +901,18 @@
         sort_by: 'unique_scans_n',
         page_size: String(pageSize),
         fields
-      });
-      const url = `${baseURL}${searchPath}?${params.toString()}`;
-      const options = sendUserAgent ? { headers: { 'User-Agent': userAgent } } : {};
+      }).toString();
 
       try {
-        const data = await fetchJSON(url, options);
+        let data;
+        try {
+          data = await fetchJSON(`${proxyPath}?${queryString}`);
+        } catch (proxyError) {
+          if (!navigator.onLine) throw proxyError;
+          // e.g. running on Live Server, where /api does not exist
+          console.warn('Nutrition proxy unavailable, calling Open Food Facts directly:', proxyError.message);
+          data = await fetchJSON(`${baseURL}${searchPath}?${queryString}`);
+        }
         if (!data || !Array.isArray(data.products) || data.products.length === 0) return null;
         return pickBestProduct(data.products);
       } catch (error) {
