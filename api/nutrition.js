@@ -1,7 +1,18 @@
 // Vercel serverless function: GET /api/nutrition?search_terms=chicken&...
-// Proxies Open Food Facts so that the app can send the required custom User-Agent.
+// Proxies Open Food Facts so the app can send the required custom User-Agent.
 const ALLOWED_PARAMS = ['search_terms', 'search_simple', 'action', 'json', 'sort_by', 'page_size', 'page', 'fields'];
 const USER_AGENT = 'Nutrialize/1.0 (https://github.com/eljhrss/IT301NS_Nutrialize_FinalProject)';
+
+async function fetchWithRetry(url, options, attempts = 2) {
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    const response = await fetch(url, options);
+    if (response.status !== 503 && response.status !== 429) return response;
+    last = response;
+    if (i < attempts - 1) await new Promise(resolve => setTimeout(resolve, 700));
+  }
+  return last;
+}
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'GET') {
@@ -23,16 +34,16 @@ module.exports = async function handler(req, res) {
   params.set('page_size', String(Math.min(Number(params.get('page_size')) || 10, 20)));
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), 9000);
 
   try {
-    const response = await fetch(`https://world.openfoodfacts.org/cgi/search.pl?${params.toString()}`, {
-      headers: { 'User-Agent': USER_AGENT },
-      signal: controller.signal
-    });
+    const response = await fetchWithRetry(
+      `https://world.openfoodfacts.org/cgi/search.pl?${params.toString()}`,
+      { headers: { 'User-Agent': USER_AGENT }, signal: controller.signal }
+    );
 
     if (!response.ok) {
-      return res.status(response.status).json({ error: 'Open Food Facts error' });
+      return res.status(response.status).json({ error: 'Open Food Facts is busy or returned an error' });
     }
 
     const data = await response.json();
